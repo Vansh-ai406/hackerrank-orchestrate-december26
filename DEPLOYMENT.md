@@ -133,18 +133,37 @@ On Linux/macOS/Windows servers deploying with containers:
 
 ---
 
-## 9. Recommended Cloud Hosting Architecture
+## 9. Recommended Cloud Hosting Architecture (Render & Railway Ready)
 
-Because the platform runs two lightweight containers (`backend` Python 3.13 + `frontend` Nginx on port `8080`) plus a persistent SQLite volume (`/app/backend/data`), the cleanest cloud architecture is:
+The repository includes a unified, single-container production build (`Dockerfile.cloud`, `deploy/cloud-nginx.conf.template`, `deploy/cloud-entrypoint.sh`) that runs non-root (`uid=10001`), binds Nginx to dynamic `$PORT`, proxies `/api/*`, `/health`, and `/ready` internally to `127.0.0.1:8000` Uvicorn (keeping backend port `8000` unexposed publicly), and includes `tesseract-ocr` + `ffmpeg`.
 
-1. **Managed Container VM or Single-Task Container Platform** (e.g., **Render Docker Web Service + Persistent Disk**, **Railway Service with Volume**, **Fly.io Machine with Volume**, **AWS Lightsail / EC2 + Docker Compose + Caddy/Nginx TLS**, or **AWS ECS single Fargate task with EFS**):
-   - Fronted by managed **HTTPS termination** forwarding `X-Forwarded-For` and `X-Forwarded-Proto: https`.
-   - Routes `/` and `/api/*` through `frontend` Nginx (`8080`) -> `backend` (`8000`) on a private Docker network, keeping port `8000` unexposed to the public internet.
-   - Mounts a persistent block volume at `/app/backend/data` (backed up daily).
-2. **Production Preflight Command:**
-   ```bash
-   PYTHONPATH=code python code/operations/preflight.py --production
-   ```
+### Option A — Deploy on Render (Blueprint via `render.yaml`)
+1. Sign in to [Render](https://dashboard.render.com/), choose **New + -> Blueprint**, and select your GitHub repository (`Vansh-ai406/hackerrank-orchestrate-december26`, branch `main`).
+2. Render automatically reads `render.yaml` (`Dockerfile.cloud`, `/health` healthcheck, 1 GB persistent disk at `/app/backend/data`, `starter` plan).
+3. Enter the three prompted secret environment variables:
+   - `CAMPAIGN_API_KEYS` (generated `token:role` pairs)
+   - `CAMPAIGN_SESSION_SECRET` (generated 64-hex-char random secret)
+   - `CORS_ALLOWED_ORIGINS` (`https://<your-render-service>.onrender.com`)
+4. Click **Apply / Deploy** and verify `https://<your-render-service>.onrender.com/ready` returns `{"status":"ready","healthy":true}`.
+
+### Option B — Deploy on Railway (`railway.toml`)
+1. Sign in to [Railway](https://railway.com/), click **New Project -> Deploy from GitHub Repo**, and select `Vansh-ai406/hackerrank-orchestrate-december26` (Railway reads `railway.toml` -> `Dockerfile.cloud`, single replica, `/health` healthcheck).
+2. Under **Service -> Volumes**, add a Volume mounted at `/app/backend/data`.
+3. Under **Service -> Variables**, set:
+   - `CAMPAIGN_ENV=production`
+   - `CAMPAIGN_AUTH_REQUIRED=true`
+   - `CAMPAIGN_COOKIE_SECURE=true`
+   - `TRUST_PROXY_HEADERS=true`
+   - `TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10`
+   - `CAMPAIGN_API_KEYS=<viewer_tok>:viewer,<analyst_tok>:analyst,<approver_tok>:approver,<admin_tok>:admin`
+   - `CAMPAIGN_SESSION_SECRET=<64-hex-char-random-secret>`
+   - `CORS_ALLOWED_ORIGINS=https://<your-railway-domain>.up.railway.app`
+4. Generate a public domain under **Settings -> Networking** and confirm `/ready` returns `{"status":"ready","healthy":true}`.
+
+### Production Preflight Command
+```bash
+PYTHONPATH=code python code/operations/preflight.py --production
+```
 
 ---
 
