@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -201,10 +202,13 @@ class OCREngine:
             try:
                 import pytesseract  # noqa: F401
 
-                return "pytesseract"
+                tesseract_cmd = getattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+                if shutil.which(tesseract_cmd) or os.path.isfile(tesseract_cmd):
+                    return "pytesseract"
             except ImportError:
-                if self.preferred_backend == "pytesseract":
-                    return None
+                pass
+            if self.preferred_backend == "pytesseract":
+                return None
         if self.preferred_backend in {"auto", "windows_winrt"} and sys.platform == "win32":
             return "windows_winrt"
         return None

@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import sys
+import threading
 import time
 import uuid
 from collections import defaultdict
@@ -25,6 +26,10 @@ from backend.app.schemas.campaigns import AnalysisRunRequest  # noqa: E402
 from backend.app.services.run_store import RunStore  # noqa: E402
 
 
+class ServiceBusyError(RuntimeError):
+    """Raised when concurrent analysis slots are exhausted."""
+
+
 class DecisionService:
     """Executes campaign analysis through CampaignAgent without duplicating decision logic."""
 
@@ -33,6 +38,7 @@ class DecisionService:
         dataset_dir: Path | None = None,
         run_db_path: Path | None = None,
         output_csv_path: Path | None = None,
+        max_concurrent_analyses: int = 4,
     ) -> None:
         self.dataset_dir = dataset_dir or (REPO_ROOT / "dataset")
         self.output_csv_path = output_csv_path or (REPO_ROOT / "output.csv")
@@ -41,6 +47,10 @@ class DecisionService:
             run_db_path or (REPO_ROOT / "backend" / "data" / "app_state.sqlite")
         )
         self._dataset_checksum = self._compute_requests_checksum()
+        self._overview_cache_key: tuple[int, int] | None = None
+        self._overview_cache_value: tuple[float, float, int] = (0.0, 0.0, 0)
+        self._cache_lock = threading.Lock()
+        self._analysis_semaphore = threading.BoundedSemaphore(max(1, max_concurrent_analyses))
 
     def _compute_requests_checksum(self) -> str:
         req_file = self.dataset_dir / "marketing_requests.csv"
@@ -102,21 +112,32 @@ class DecisionService:
             "recent_runs": self.run_store.list_runs(limit=25, campaign_id=campaign_id),
         }
 
+    def _read_baseline_summary(self) -> tuple[float, float, int]:
+        if not self.output_csv_path.is_file():
+            return 0.0, 0.0, 0
+        stat = self.output_csv_path.stat()
+        key = (stat.st_mtime_ns, stat.st_size)
+        with self._cache_lock:
+            if self._overview_cache_key == key:
+                return self._overview_cache_value
+            recommended_alloc = 0.0
+            unallocated_total = 0.0
+            scored_rows_count = 0
+            with self.output_csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+                for row in csv.DictReader(f):
+                    scored_rows_count += 1
+                    unallocated_total += float(row.get("unallocated_budget_usd") or 0)
+                    allocs = json.loads(row.get("allocations_json") or "[]")
+                    recommended_alloc += sum(float(a.get("allocation_usd") or 0) for a in allocs)
+            self._overview_cache_key = key
+            self._overview_cache_value = (recommended_alloc, unallocated_total, scored_rows_count)
+            return self._overview_cache_value
+
     def get_overview(self) -> dict[str, Any]:
         campaigns = self.list_campaigns()
         recent_runs = self.run_store.list_runs(limit=20)
         total_budget = sum(float(r.get("budget_usd") or 0) for r in self.store.requests)
-        recommended_alloc = 0.0
-        unallocated_total = 0.0
-        scored_rows_count = 0
-        if self.output_csv_path.is_file():
-            with self.output_csv_path.open("r", encoding="utf-8-sig", newline="") as f:
-                for row in csv.DictReader(f):
-                    scored_rows_count += 1
-                    unalloc = float(row.get("unallocated_budget_usd") or 0)
-                    unallocated_total += unalloc
-                    allocs = json.loads(row.get("allocations_json") or "[]")
-                    recommended_alloc += sum(float(a.get("allocation_usd") or 0) for a in allocs)
+        recommended_alloc, unallocated_total, scored_rows_count = self._read_baseline_summary()
         review_count = sum(
             1 for r in recent_runs if r["review_required"] or r["approval_state"] in {"PENDING_REVIEW", "NEEDS_REVISION"}
         )
@@ -173,6 +194,17 @@ class DecisionService:
         return req
 
     def run_analysis(self, payload: AnalysisRunRequest) -> dict[str, Any]:
+        acquired = self._analysis_semaphore.acquire(timeout=2.0)
+        if not acquired:
+            raise ServiceBusyError(
+                "Server is currently processing maximum concurrent analyses. Please retry shortly."
+            )
+        try:
+            return self._execute_analysis(payload)
+        finally:
+            self._analysis_semaphore.release()
+
+    def _execute_analysis(self, payload: AnalysisRunRequest) -> dict[str, Any]:
         started = time.perf_counter()
         request_dict = self._build_request_dict(payload)
         policy = ConfidencePolicy(

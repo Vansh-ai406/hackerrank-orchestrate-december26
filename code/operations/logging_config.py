@@ -9,7 +9,7 @@ from typing import Any
 
 
 SECRET_KEY_PATTERN = re.compile(
-    r"(api[_-]?key|authorization|bearer|secret|password|(?:access|auth|refresh|id|session)[_-]?token|^token$)",
+    r"(api[_-]?key|authorization|bearer|secret|password|cookie|csrf|session|(?:access|auth|refresh|id|session)[_-]?token|^token$)",
     re.I,
 )
 

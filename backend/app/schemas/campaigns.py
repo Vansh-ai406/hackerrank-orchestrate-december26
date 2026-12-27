@@ -33,6 +33,16 @@ class AnalysisRunRequest(BaseModel):
         return value.strip() if value is not None else None
 
 
+class LoginRequest(BaseModel):
+    api_key: str = Field(..., min_length=1, max_length=512)
+
+
+class SessionStatusResponse(BaseModel):
+    auth_required: bool
+    authenticated: bool
+    role: str | None = None
+
+
 class ApprovalRequest(BaseModel):
     run_id: str = Field(..., min_length=1, max_length=128)
     decision: Literal["APPROVED", "REJECTED", "NEEDS_REVISION", "PENDING_REVIEW"]

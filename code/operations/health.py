@@ -60,9 +60,11 @@ def check_system_health(
     if run_db_path is not None:
         try:
             run_db_path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(run_db_path))
+            conn = sqlite3.connect(str(run_db_path), timeout=5)
             try:
-                conn.execute("SELECT 1").fetchone()
+                quick = conn.execute("PRAGMA quick_check").fetchone()
+                if not quick or quick[0] != "ok":
+                    raise sqlite3.DatabaseError(f"quick_check failed: {quick}")
             finally:
                 conn.close()
             checks["run_store"] = "ok"

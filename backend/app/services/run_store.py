@@ -27,7 +27,8 @@ class RunStore:
         conn = sqlite3.connect(str(self.db_path), timeout=15)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA foreign_keys=ON")
             yield conn
             conn.commit()
         except Exception:
@@ -38,6 +39,8 @@ class RunStore:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS analysis_runs (
@@ -72,6 +75,22 @@ class RunStore:
                     notes TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (run_id) REFERENCES analysis_runs(run_id)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_analysis_runs_campaign_created "
+                "ON analysis_runs (campaign_id, created_at DESC)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_approvals_run_created "
+                "ON approvals (run_id, created_at DESC)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS revoked_sessions (
+                    jti TEXT PRIMARY KEY,
+                    expires_at INTEGER NOT NULL
                 )
                 """
             )
@@ -217,3 +236,25 @@ class RunStore:
             "auto_spend_executed": False,
             "message": "Human approval decision recorded. No advertising spend was automatically executed.",
         }
+
+    def revoke_session(self, jti: str, expires_at: int) -> None:
+        if not jti:
+            return
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        with self._connect() as conn:
+            conn.execute("DELETE FROM revoked_sessions WHERE expires_at <= ?", (now_ts,))
+            conn.execute(
+                "INSERT OR REPLACE INTO revoked_sessions (jti, expires_at) VALUES (?, ?)",
+                (jti, int(expires_at)),
+            )
+
+    def is_session_revoked(self, jti: str) -> bool:
+        if not jti:
+            return False
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM revoked_sessions WHERE jti = ? AND expires_at > ?",
+                (jti, now_ts),
+            ).fetchone()
+        return row is not None

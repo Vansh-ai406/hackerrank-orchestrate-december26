@@ -1,3 +1,9 @@
+export interface SessionStatus {
+  auth_required: boolean
+  authenticated: boolean
+  role: string | null
+}
+
 export type PageId =
   | 'overview'
   | 'campaign'

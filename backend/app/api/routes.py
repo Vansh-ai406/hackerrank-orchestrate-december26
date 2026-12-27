@@ -2,14 +2,33 @@
 
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
-from backend.app.schemas.campaigns import ApprovalRequest, ApprovalResponse, AnalysisRunRequest
-from backend.app.security.auth import require_role
-from backend.app.services.decision_service import DecisionService
+from backend.app.middleware.rate_limit import extract_client_ip
+from backend.app.schemas.campaigns import (
+    AnalysisRunRequest,
+    ApprovalRequest,
+    ApprovalResponse,
+    LoginRequest,
+    SessionStatusResponse,
+)
+from backend.app.security.auth import (
+    CSRF_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    get_session_secret,
+    issue_session_cookie_value,
+    require_role,
+    resolve_optional_role,
+    resolve_token_role,
+    verify_csrf_for_cookie_request,
+    verify_session_cookie_claims,
+)
+from backend.app.services.decision_service import DecisionService, ServiceBusyError
+from operations.health import check_system_health
 from operations.logging_config import log_decision_event
 
 
@@ -18,6 +37,129 @@ router = APIRouter(prefix="/api", tags=["campaigns"])
 
 def _service(request: Request) -> DecisionService:
     return request.app.state.decision_service
+
+
+@router.get("/auth/session", response_model=SessionStatusResponse)
+def get_auth_session(request: Request, response: Response) -> SessionStatusResponse:
+    settings = request.app.state.settings
+    if not settings.auth_required:
+        return SessionStatusResponse(auth_required=False, authenticated=True, role="admin")
+    role = resolve_optional_role(request)
+    if role is not None and request.cookies.get(SESSION_COOKIE_NAME) and not request.cookies.get(CSRF_COOKIE_NAME):
+        response.set_cookie(
+            key=CSRF_COOKIE_NAME,
+            value=secrets.token_hex(24),
+            max_age=getattr(settings, "session_ttl_seconds", 28800),
+            httponly=False,
+            samesite="lax",
+            secure=bool(getattr(settings, "cookie_secure", False)),
+            path="/",
+        )
+    return SessionStatusResponse(
+        auth_required=True,
+        authenticated=role is not None,
+        role=role,
+    )
+
+
+@router.post("/auth/login", response_model=SessionStatusResponse)
+def login_with_api_key(
+    payload: LoginRequest, request: Request, response: Response
+) -> SessionStatusResponse:
+    settings = request.app.state.settings
+    if not settings.auth_required:
+        return SessionStatusResponse(auth_required=False, authenticated=True, role="admin")
+
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=bool(getattr(settings, "trust_proxy_headers", False)),
+        trusted_networks=getattr(request.app.state, "trusted_networks", []),
+    )
+    login_guard = getattr(request.app.state, "login_guard", None)
+    if login_guard is not None:
+        login_guard.check_allowed(client_ip)
+
+    role = resolve_token_role(payload.api_key.strip(), settings)
+    if role is None:
+        if login_guard is not None:
+            login_guard.record_failure(client_ip)
+        log_decision_event(
+            request.app.state.logger,
+            stage="auth_login_failed",
+            decision_status="forbidden",
+            failure_reason=f"Invalid API credentials from {client_ip}",
+        )
+        raise HTTPException(status_code=403, detail="Invalid API credentials.")
+
+    if login_guard is not None:
+        login_guard.reset(client_ip)
+
+    ttl = getattr(settings, "session_ttl_seconds", 28800)
+    secure = bool(getattr(settings, "cookie_secure", False))
+    cookie_val = issue_session_cookie_value(
+        role=role,
+        secret=get_session_secret(settings),
+        ttl_seconds=ttl,
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=cookie_val,
+        max_age=ttl,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=secrets.token_hex(24),
+        max_age=ttl,
+        httponly=False,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+    return SessionStatusResponse(auth_required=True, authenticated=True, role=role)
+
+
+@router.post("/auth/logout", response_model=SessionStatusResponse)
+def logout_session(request: Request, response: Response) -> SessionStatusResponse:
+    settings = request.app.state.settings
+    if settings.auth_required and request.cookies.get(SESSION_COOKIE_NAME):
+        verify_csrf_for_cookie_request(request)
+        claims = verify_session_cookie_claims(
+            request.cookies.get(SESSION_COOKIE_NAME, ""),
+            get_session_secret(settings),
+        )
+        if claims is not None and claims.jti:
+            _service(request).run_store.revoke_session(claims.jti, claims.exp)
+
+    secure = bool(getattr(settings, "cookie_secure", False))
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+    response.delete_cookie(
+        key=CSRF_COOKIE_NAME,
+        httponly=False,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+    return SessionStatusResponse(
+        auth_required=settings.auth_required,
+        authenticated=not settings.auth_required,
+        role=None if settings.auth_required else "admin",
+    )
+
+
+@router.get("/admin/health", dependencies=[Depends(require_role("admin"))])
+def get_admin_health(request: Request) -> dict[str, Any]:
+    service = _service(request)
+    return check_system_health(service.dataset_dir, service.run_store.db_path)
 
 
 @router.get("/overview", dependencies=[Depends(require_role("viewer"))])
@@ -90,6 +232,15 @@ def run_analysis(payload: AnalysisRunRequest, request: Request) -> dict[str, Any
             failure_reason=str(error),
         )
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except ServiceBusyError as error:
+        metrics.record_analysis(
+            duration_ms=0.0, budget_usd=0.0, unallocated_usd=0.0, failed=True
+        )
+        raise HTTPException(
+            status_code=503,
+            headers={"Retry-After": "5"},
+            detail=str(error),
+        ) from error
     except ValueError as error:
         metrics.record_analysis(
             duration_ms=0.0, budget_usd=0.0, unallocated_usd=0.0, failed=True

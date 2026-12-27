@@ -175,6 +175,23 @@ class CreativeIntelligenceTests(unittest.TestCase):
             )
             self.assertFalse(report["validation"]["review_required"])
 
+    def test_linux_ocr_and_ffmpeg_guards_and_timeouts(self) -> None:
+        import subprocess
+        from creative.video_analyzer import _sample_frames_with_ffmpeg
+
+        with patch("creative.ocr_engine.sys.platform", "linux"), patch(
+            "creative.ocr_engine.shutil.which", return_value=None
+        ):
+            engine = OCREngine(preferred_backend="pytesseract")
+            self.assertIsNone(engine.available_backend())
+
+        with patch("creative.video_analyzer.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
+            "creative.video_analyzer.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd="ffmpeg", timeout=20),
+        ):
+            frames = _sample_frames_with_ffmpeg(Path("dummy.mp4"), [0, 1000])
+            self.assertEqual(frames, [])
+
 
 if __name__ == "__main__":
     unittest.main()

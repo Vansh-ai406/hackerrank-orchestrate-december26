@@ -4,24 +4,49 @@ import type {
   CampaignDetail,
   CampaignSummary,
   OverviewResponse,
+  SessionStatus,
 } from '../types'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
 
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
+}
+
+function readCsrfCookie(): string | null {
+  if (typeof document === 'undefined') return null
+  for (const part of document.cookie.split(';')) {
+    const [rawKey, ...rest] = part.trim().split('=')
+    if (rawKey === 'campaign_csrf') {
+      return decodeURIComponent(rest.join('='))
+    }
+  }
+  return null
+}
+
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const apiKey = window.localStorage.getItem('campaign_api_key')
+  const method = (init?.method || 'GET').toUpperCase()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(init?.headers as Record<string, string> | undefined),
   }
-  if (apiKey) {
-    headers['X-API-Key'] = apiKey
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    const csrfToken = readCsrfCookie()
+    if (csrfToken) {
+      headers['X-CSRF-Token'] = csrfToken
+    }
   }
 
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
+    credentials: 'include',
     headers,
   })
+  if (response.status === 401 && unauthorizedHandler && path !== '/api/auth/session' && path !== '/api/auth/login') {
+    unauthorizedHandler()
+  }
   if (!response.ok) {
     let detail = `HTTP ${response.status}`
     try {
@@ -38,6 +63,16 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getSession: () => apiRequest<SessionStatus>('/api/auth/session'),
+  login: (apiKey: string) =>
+    apiRequest<SessionStatus>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ api_key: apiKey }),
+    }),
+  logout: () =>
+    apiRequest<SessionStatus>('/api/auth/logout', {
+      method: 'POST',
+    }),
   getOverview: () => apiRequest<OverviewResponse>('/api/overview'),
   listCampaigns: () => apiRequest<{ campaigns: CampaignSummary[] }>('/api/campaigns'),
   getCampaign: (campaignId: string) =>

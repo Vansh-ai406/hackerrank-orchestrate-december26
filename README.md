@@ -78,6 +78,56 @@ Each `_json` column holds a JSON array of objects. Use `[]` for an empty array, 
 
 ---
 
+## Full-Stack Decision-Support System & Production Architecture
+
+In addition to the offline challenge CLI (`code/main.py`) and evaluator (`code/evaluation/main.py`), this repository includes a modular 8-stage decision-support platform:
+
+- **Core Decision Engine (`code/`):**
+  - **Structured Config (`code/models/`, `code/extraction/`):** Pydantic v2 normalization and ambiguity detection across campaign briefs and request limits.
+  - **Constrained Optimization (`code/optimization/budget_optimizer.py`):** Piecewise-linear diminishing-returns spend optimization using SciPy `linprog` (HiGHS), with ranked allocator fallback.
+  - **Statistical Uncertainty (`code/campaign_statistics/uncertainty.py`):** Wilson score intervals, Beta-Binomial posteriors, and Garwood exact Poisson cost intervals.
+  - **Multimodal Creative QA (`code/creative/`):** SHA-256 asset caching, OCR extraction (Windows WinRT locally; `tesseract-ocr`/`pytesseract` or PaddleOCR on Linux), video keyframe sampling (`ffmpeg` on Linux; WPF `MediaPlayer` locally), CTA alignment, and optional Vision API client.
+  - **Experimentation Engine (`code/experiments/`):** Two-proportion z-test, Fisher's exact test, Bayesian Beta-Binomial comparisons, Holm-Bonferroni correction, design-isolation checks, and sample-size/duration planning.
+  - **Operations & Benchmarking (`code/operations/`, `code/evaluation/`):** Structured redacted logging, readiness checks, adversarial tests, Monte Carlo calibration checks, and latency/memory telemetry.
+- **FastAPI Backend (`backend/app/`):** RBAC + `HttpOnly` signed session cookie authentication, rate limiting, SQLite WAL persistence (`backend/data/app_state.sqlite`), media streaming, and human approval workflow (`GENERATED -> PENDING_REVIEW -> APPROVED / REJECTED / NEEDS_REVISION`). No automatic ad spend is ever executed.
+- **React Dashboard (`frontend/src/`):** Lazy-loaded TypeScript + Vite + Recharts UI across 6 views (`OverviewPage`, `CampaignDetailsPage`, `BudgetAllocationPage`, `CreativeIntelligencePage`, `ExperimentationPage`, `DecisionExplanationPage`).
+
+### Dashboard Views (Local / Deployed UI)
+
+1. `1. Overview` — Portfolio KPIs, budget utilization chart, recent runs, and quick case runner.
+2. `2. Campaign Details` — Markdown campaign brief, eligible markets, constraints, and full override analysis form.
+3. `3. Budget Allocation` — Recommended placement spend charts, expected outcomes, and optimization solver diagnostics.
+4. `4. Creative Intelligence` — Image preview, sampled video keyframe filmstrip, OCR text extraction, CTA checks, and review flags.
+5. `5. Experimentation` — Arm-level A/B comparisons, statistical significance tests, isolation status, and test sizing plans.
+6. `6. Decision Explanation` — Selected vs. rejected reasoning, evidence citations, reproducibility audit IDs, and human approval controls.
+
+*(UI screenshots can be captured from `http://localhost:5173` locally or `http://localhost:3000` under Docker Compose.)*
+
+### Quick Local & Container Deployment
+
+- **Architecture details:** See [`ARCHITECTURE.md`](./ARCHITECTURE.md)
+- **Full cloud & Docker production guide:** See [`DEPLOYMENT.md`](./DEPLOYMENT.md)
+
+```powershell
+# Run automated test suite (59 tests) and deployment preflight
+python -m unittest discover -s .\code\tests -v
+$env:PYTHONPATH = "code"; python .\code\operations\preflight.py
+
+# Start local interactive backend (:8000) + React UI (:5173)
+.\start_demo.ps1
+
+# Or build & launch hardened production containers (requires Docker + .env)
+docker compose up -d --build
+```
+
+### Known Limitations
+
+- Docker Compose build/runtime has been validated statically and via Nginx/Dockerfile config checks, but **Docker Engine was not installed locally**, so `docker compose up --build` must be run once on a Docker host before public deployment.
+- Live external LLM/Vision inference (`CAMPAIGN_LLM_*`, `CAMPAIGN_VISION_*`) is optional and disabled by default (`$0` API cost); creative QA falls back safely to deterministic checks when disabled.
+- Single-instance SQLite (`RunStore`) and in-memory rate limiting target single-node container hosting with a persistent disk volume; horizontal multi-replica scaling requires migrating to PostgreSQL and Redis (detailed in [`DEPLOYMENT.md`](./DEPLOYMENT.md)).
+
+---
+
 ## Evaluation
 
 Scoring considers whether each plan uses eligible ads and placements, reconciles to the request budget, and supports the client’s objective and secondary limit. It also considers whether the metrics, creative recommendations, comparison findings or test proposals, citations, and rationale follow from the evidence available by `as_of`.

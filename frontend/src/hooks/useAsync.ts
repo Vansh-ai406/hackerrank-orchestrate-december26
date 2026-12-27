@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
 
-export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []) {
+export function useAsync<T>(
+  fn: () => Promise<T>,
+  deps: unknown[] = [],
+  enabled: boolean = true,
+) {
   const [data, setData] = useState<T | null>(null)
-  const [loading, setLoading] = useState<boolean>(true)
+  const [loading, setLoading] = useState<boolean>(enabled)
   const [error, setError] = useState<string | null>(null)
 
   const execute = useCallback(async () => {
+    if (!enabled) {
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError(null)
     try {
@@ -17,7 +25,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []) {
       setLoading(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps)
+  }, [...deps, enabled])
 
   useEffect(() => {
     void execute()

@@ -74,22 +74,27 @@ def _sample_frames_with_ffmpeg(
         for index, ts_ms in enumerate(timestamps_ms):
             out_file = Path(tmpdir) / f"frame_{index}.jpg"
             seconds = ts_ms / 1000.0
-            proc = subprocess.run(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-ss",
-                    f"{seconds:.3f}",
-                    "-i",
-                    str(path),
-                    "-frames:v",
-                    "1",
-                    str(out_file),
-                ],
-                capture_output=True,
-                check=False,
-                timeout=20,
-            )
+            try:
+                proc = subprocess.run(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-loglevel",
+                        "error",
+                        "-ss",
+                        f"{seconds:.3f}",
+                        "-i",
+                        str(path),
+                        "-frames:v",
+                        "1",
+                        str(out_file),
+                    ],
+                    capture_output=True,
+                    check=False,
+                    timeout=20,
+                )
+            except (subprocess.SubprocessError, OSError):
+                continue
             if proc.returncode == 0 and out_file.is_file():
                 frames.append((int(ts_ms), out_file.read_bytes()))
     return frames

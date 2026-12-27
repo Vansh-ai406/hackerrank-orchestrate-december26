@@ -161,7 +161,12 @@ export function CreativeIntelligencePage({ run }: CreativeIntelligencePageProps)
                       {mediaUrl && (
                         <div className="media-stage">
                           {isVideo ? (
-                            <video className="media-preview" controls src={mediaUrl} />
+                            <video
+                              className="media-preview"
+                              controls
+                              preload="metadata"
+                              src={mediaUrl}
+                            />
                           ) : (
                             <AssetImagePreview
                               src={mediaUrl}
