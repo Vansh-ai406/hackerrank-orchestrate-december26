@@ -1,6 +1,6 @@
 worker_processes auto;
 pid /tmp/nginx.pid;
-error_log /dev/stderr warn;
+error_log stderr warn;
 
 events {
     worker_connections 1024;
@@ -21,7 +21,7 @@ http {
     uwsgi_temp_path /tmp/nginx_uwsgi;
     scgi_temp_path /tmp/nginx_scgi;
 
-    access_log /dev/stdout;
+    access_log /tmp/nginx_access.log;
 
     gzip on;
     gzip_min_length 512;

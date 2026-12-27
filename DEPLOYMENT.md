@@ -149,6 +149,7 @@ The repository includes a unified, single-container production build (`Dockerfil
 ### Option B — Deploy on Railway (`railway.toml`)
 1. Sign in to [Railway](https://railway.com/), click **New Project -> Deploy from GitHub Repo**, and select `Vansh-ai406/hackerrank-orchestrate-december26` (Railway reads `railway.toml` -> `Dockerfile.cloud`, single replica, `/health` healthcheck).
 2. Under **Service -> Volumes**, add a Volume mounted at `/app/backend/data`.
+   - **Important (Non-Root Volume Security):** Railway mounts volumes as `root:root (0755)`, and unlike Kubernetes has no `fsGroup` mount-UID setting. **Do NOT set `RAILWAY_RUN_UID=0`** (that would run Uvicorn and Nginx as `root`). Instead, `deploy/cloud-entrypoint.sh` starts PID 1 without `USER appuser` solely to run `chown -R 10001:10001 /app/backend/data && chmod 700 /app/backend/data`, then permanently drops privileges with `exec setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs` so both `uvicorn` and `nginx` run strictly as non-root `appuser` (`uid=10001`). *(If your security policy forbids even a 1 ms PID 1 `chown` bootstrap, the platform alternative is migrating `RunStore` to managed Railway PostgreSQL instead of a local SQLite disk volume.)*
 3. Under **Service -> Variables**, set:
    - `CAMPAIGN_ENV=production`
    - `CAMPAIGN_AUTH_REQUIRED=true`
@@ -158,6 +159,7 @@ The repository includes a unified, single-container production build (`Dockerfil
    - `CAMPAIGN_API_KEYS=<viewer_tok>:viewer,<analyst_tok>:analyst,<approver_tok>:approver,<admin_tok>:admin`
    - `CAMPAIGN_SESSION_SECRET=<64-hex-char-random-secret>`
    - `CORS_ALLOWED_ORIGINS=https://<your-railway-domain>.up.railway.app`
+   *(Remove any `RAILWAY_RUN_UID` variable if previously added.)*
 4. Generate a public domain under **Settings -> Networking** and confirm `/ready` returns `{"status":"ready","healthy":true}`.
 
 ### Production Preflight Command

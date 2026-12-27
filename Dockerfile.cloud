@@ -40,12 +40,12 @@ RUN sed -i 's/\r$//' /app/deploy/cloud-entrypoint.sh \
     && chmod 700 /app/backend/data \
     && chmod -R a-w /app/dataset
 
-USER appuser
-
+# Entrypoint initializes mounted volume ownership (e.g., Railway root-owned volumes)
+# and immediately drops privileges via `setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs`.
 EXPOSE 8080
 STOPSIGNAL SIGTERM
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD python -c "import os, urllib.request; p=os.getenv('PORT','8080'); urllib.request.urlopen(f'http://127.0.0.1:{p}/health', timeout=3)" || exit 1
+  CMD sh -c 'PY_CMD="import os, urllib.request; p=os.getenv(\"PORT\",\"8080\"); urllib.request.urlopen(f\"http://127.0.0.1:{p}/health\", timeout=3)"; if [ "$(id -u)" = "0" ]; then exec setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs python -c "$PY_CMD"; else exec python -c "$PY_CMD"; fi' || exit 1
 
 CMD ["/app/deploy/cloud-entrypoint.sh"]
